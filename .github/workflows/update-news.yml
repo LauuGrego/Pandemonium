@@ -21,13 +21,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: "yarn"
-
-      - name: Install dependencies
-        run: yarn install --frozen-lockfile
 
       - name: Run script to fetch news
-        run: yarn build:news
+        run: node scripts/generate-news.js
 
       - name: Publish news.json to news-data branch
         id: commit_changes

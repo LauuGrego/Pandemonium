@@ -1,12 +1,10 @@
 const fs = require("fs");
 const path = require("path");
-const axios = require("axios");
-const cheerio = require("cheerio");
 const { filterRelevantNews, removeDuplicates } = require("../js/filter.js");
 
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
-// Categorías de Infobae con cuota de 2 o 3 noticias cada una (Total = 14 noticias para 7 filas x 2 columnas)
+// Categorías de Infobae
 const INFOBAE_CATEGORIES = [
   { name: "Política", url: "https://www.infobae.com/arc/outboundfeeds/rss/category/politica/?outputType=xml", targetCount: 3 },
   { name: "Sociedad", url: "https://www.infobae.com/arc/outboundfeeds/rss/category/sociedad/?outputType=xml", targetCount: 3 },
@@ -16,7 +14,7 @@ const INFOBAE_CATEGORIES = [
   { name: "Teleshow", url: "https://www.infobae.com/arc/outboundfeeds/rss/category/teleshow/?outputType=xml", targetCount: 2 },
 ];
 
-// Fuentes de respaldo exclusivas de Infobae en caso de que alguna categoría principal tenga pocas noticias
+// Fuentes de respaldo
 const BACKUP_INFOBAE_FEEDS = [
   { name: "Salud", url: "https://www.infobae.com/arc/outboundfeeds/rss/category/salud/?outputType=xml" },
   { name: "Policiales", url: "https://www.infobae.com/arc/outboundfeeds/rss/category/sociedad/policiales/?outputType=xml" },
@@ -24,18 +22,59 @@ const BACKUP_INFOBAE_FEEDS = [
   { name: "General", url: "https://www.infobae.com/arc/outboundfeeds/rss/?outputType=xml" }
 ];
 
-const TOTAL_TARGET_NEWS = 14; // 7 filas x 2 columnas
+const TOTAL_TARGET_NEWS = 14;
 
-// Extraer URL de imagen válida desde un elemento XML RSS de Infobae
-function extractImageFromXmlItem($, el) {
-  let img = $(el).find("media\\:content[url]").attr("url") ||
-            $(el).find("enclosure[url]").attr("url") ||
-            $(el).find("content[url]").attr("url") ||
-            $(el).find("media\\:thumbnail[url]").attr("url") ||
-            $(el).find("thumbnail[url]").attr("url");
+// Parseo XML nativo
+function unwrapCdata(value) {
+  if (!value) return "";
+  return value.replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/i, "$1");
+}
+
+function decodeXmlEntities(text) {
+  if (!text) return "";
+  const namedEntities = {
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&apos;": "'",
+    "&nbsp;": " "
+  };
+
+  return text
+    .replace(/&(?:amp|lt|gt|quot|apos|nbsp);/g, (entity) => namedEntities[entity] || entity)
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
+}
+
+function extractTagContent(xml, tagName) {
+  const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp(`<${escapedTag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escapedTag}>`, "i");
+  const match = xml.match(regex);
+  if (!match || !match[1]) return "";
+  return decodeXmlEntities(unwrapCdata(match[1].trim())).trim();
+}
+
+function extractImageFromXmlItem(itemXml) {
+  const attrPatterns = [
+    /<media:content\b[^>]*\burl=["']([^"']+)["']/i,
+    /<enclosure\b[^>]*\burl=["']([^"']+)["']/i,
+    /<content\b[^>]*\burl=["']([^"']+)["']/i,
+    /<media:thumbnail\b[^>]*\burl=["']([^"']+)["']/i,
+    /<thumbnail\b[^>]*\burl=["']([^"']+)["']/i
+  ];
+
+  let img = null;
+  for (const pattern of attrPatterns) {
+    const match = itemXml.match(pattern);
+    if (match && match[1]) {
+      img = match[1];
+      break;
+    }
+  }
 
   if (!img) {
-    const descRaw = $(el).find("description").text() || "";
+    const descRaw = extractTagContent(itemXml, "description");
     if (descRaw.includes("<img")) {
       const match = descRaw.match(/<img[^>]+src=["']([^"']+)["']/i);
       if (match && match[1]) img = match[1];
@@ -43,7 +82,7 @@ function extractImageFromXmlItem($, el) {
   }
 
   if (!img) {
-    const encoded = $(el).find("content\\:encoded").text() || "";
+    const encoded = extractTagContent(itemXml, "content:encoded");
     if (encoded.includes("<img")) {
       const match = encoded.match(/<img[^>]+src=["']([^"']+)["']/i);
       if (match && match[1]) img = match[1];
@@ -51,7 +90,7 @@ function extractImageFromXmlItem($, el) {
   }
 
   if (img && typeof img === "string") {
-    img = img.trim().replace(/&amp;/g, "&");
+    img = decodeXmlEntities(img.trim());
     if (img.startsWith("http://") || img.startsWith("https://")) {
       return img;
     }
@@ -60,48 +99,53 @@ function extractImageFromXmlItem($, el) {
   return null;
 }
 
-// Limpiar descripción de etiquetas HTML o entidades
 function cleanDescription(rawDesc) {
   if (!rawDesc) return "";
-  let text = rawDesc;
-  if (text.includes("<")) {
-    const $d = cheerio.load(text);
-    text = $d.text();
-  }
-  return text.trim().replace(/\s+/g, " ");
+  return decodeXmlEntities(rawDesc.replace(/<[^>]*>/g, " "))
+    .trim()
+    .replace(/\s+/g, " ");
 }
 
-// Obtener y parsear artículos de un feed RSS de Infobae
+// Consulta de feeds RSS
 async function fetchInfobaeFeed(categoryName, feedUrl) {
   try {
-    const response = await axios.get(feedUrl, {
-      timeout: 8000,
+    const response = await fetch(feedUrl, {
+      signal: AbortSignal.timeout(8000),
       headers: { "User-Agent": USER_AGENT }
     });
 
-    const $ = cheerio.load(response.data, { xmlMode: true });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const xml = await response.text();
+    const items = xml.match(/<item\b[^>]*>[\s\S]*?<\/item>/gi) || [];
     const articles = [];
 
-    $("item").each((_, el) => {
-      const title = $(el).find("title").text().trim();
-      const link = $(el).find("link").text().trim();
-      const pubDate = $(el).find("pubDate").text().trim() || $(el).find("dc\\:date").text().trim();
-      const rawDesc = $(el).find("description").text().trim();
+    for (const itemXml of items) {
+      const title = extractTagContent(itemXml, "title");
+      const link = extractTagContent(itemXml, "link");
+      const pubDate = extractTagContent(itemXml, "pubDate") || extractTagContent(itemXml, "dc:date");
+      const rawDesc = extractTagContent(itemXml, "description");
       const description = cleanDescription(rawDesc);
-      const image = extractImageFromXmlItem($, el);
+      const image = extractImageFromXmlItem(itemXml);
 
-      // Infobae: solo agregar noticias válidas con enlace e imagen
       if (title && link && link.includes("infobae.com")) {
+        const parsedDate = pubDate ? new Date(pubDate) : null;
+        const publishedAt = parsedDate && !isNaN(parsedDate.getTime())
+          ? parsedDate.toISOString()
+          : new Date().toISOString();
+
         articles.push({
           title,
           description: description || title,
           url: link,
           image: image || null,
           category: categoryName,
-          publishedAt: pubDate ? new Date(pubDate).toISOString() : new Date().toISOString()
+          publishedAt
         });
       }
-    });
+    }
 
     return articles;
   } catch (err) {
