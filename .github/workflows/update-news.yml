@@ -29,12 +29,27 @@ jobs:
       - name: Run script to fetch news
         run: yarn build:news
 
-      - name: Commit and push changes
+      - name: Publish news.json to news-data branch
         id: commit_changes
         run: |
+          cp news.json /tmp/news.json
+          git reset --hard
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin news-data >/dev/null 2>&1; then
+            git fetch origin news-data
+            git checkout -B news-data origin/news-data
+          else
+            git checkout --orphan news-data
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          cp /tmp/news.json news.json
           git add news.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update news twice daily from Infobae" && git push)
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update news twice daily from Infobae"
+            git push origin news-data
+          fi
 
 

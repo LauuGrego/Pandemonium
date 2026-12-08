@@ -341,7 +341,7 @@ async function fetchNoticias() {
       `;
     }
 
-    const GITHUB_RAW_URL = "https://raw.githubusercontent.com/LauuGrego/Pandemonium/main/news.json?t=" + Date.now();
+    const GITHUB_RAW_URL = "https://raw.githubusercontent.com/LauuGrego/Pandemonium/news-data/news.json?t=" + Date.now();
     const LOCAL_URL = "news.json?t=" + Date.now();
 
     try {
