@@ -4,14 +4,14 @@
  * del flujo de streaming de audio y del archivo dinámico news.json.
  */
 
-const CACHE_NAME = "pandemonium-v4";
+const CACHE_NAME = "pandemonium-v5";
 const ASSETS_TO_CACHE = [
   "./",
   "./index.html",
-  "./styles.css",
+  "./styles.css?v=6",
   "./js/filter.js",
-  "./js/daily-notice.js",
-  "./js/player_buttons.js",
+  "./js/daily-notice.js?v=2",
+  "./js/player_buttons.js?v=2",
   "./images/logo-pandemonium.png",
   "./images/vinyl-record.jpg",
   "./images/placeholder.jpg",
@@ -49,7 +49,12 @@ self.addEventListener("fetch", (event) => {
   const url = event.request.url;
 
   // REGLA CRÍTICA: NUNCA cachear el stream de audio ni las noticias dinámicas
-  if (url.includes("stream.zeno.fm") || url.includes("news.json") || event.request.method !== "GET") {
+  if (
+    url.includes("stream.zeno.fm") ||
+    url.includes("news.json") ||
+    url.includes("api.rss2json.com") ||
+    event.request.method !== "GET"
+  ) {
     return;
   }
 

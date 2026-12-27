@@ -36,8 +36,10 @@ const miniVolumeIcon = document.getElementById("mini-volume-icon");
 let currentState = "stopped"; // 'stopped' | 'connecting' | 'playing' | 'paused' | 'reconnecting' | 'error'
 let userWantsToPlay = false;
 let reconnectTimer = null;
+let stallWatchdogTimer = null;
 let reconnectAttempts = 0;
 const MAX_RECONNECT_ATTEMPTS = 8;
+const STALL_TIMEOUT_MS = 12000;
 let backoffDelay = 1500; // Inicio en 1.5s
 let lastVolume = 1;
 
@@ -141,20 +143,46 @@ function updatePlayButtonsUI(isPlayingOrLoading) {
 // --------------------------------------------------------------------------
 // 2. Lógica de Reproducción y Pre-conexión
 // --------------------------------------------------------------------------
+function releaseStream() {
+  radio.pause();
+  radio.removeAttribute("src");
+  radio.preload = "none";
+  radio.load();
+}
+
 function prewarmStream() {
   if (!radio.src || radio.src !== STREAM_URL) {
+    radio.preload = "auto";
     radio.src = STREAM_URL;
     radio.load();
   }
 }
 
+function armStallWatchdog() {
+  clearStallWatchdog();
+  stallWatchdogTimer = setTimeout(() => {
+    if (userWantsToPlay && (currentState === "connecting" || currentState === "reconnecting")) {
+      console.warn("Stream sin respuesta tras espera prolongada, reintentando conexión...");
+      scheduleReconnect();
+    }
+  }, STALL_TIMEOUT_MS);
+}
+
+function clearStallWatchdog() {
+  if (stallWatchdogTimer) {
+    clearTimeout(stallWatchdogTimer);
+    stallWatchdogTimer = null;
+  }
+}
+
 function togglePlayPause() {
   if (currentState === "playing" || currentState === "connecting" || currentState === "reconnecting") {
-    // Usuario solicita pausar
+    // Usuario solicita pausar: liberar socket para que al reanudar reconecte directo al vivo
     userWantsToPlay = false;
     clearReconnectTimer();
-    radio.pause();
+    clearStallWatchdog();
     setPlayerState("paused");
+    releaseStream();
   } else {
     // Usuario solicita reproducir
     userWantsToPlay = true;
@@ -163,6 +191,7 @@ function togglePlayPause() {
     backoffDelay = 1500;
     prewarmStream();
     setPlayerState("connecting");
+    armStallWatchdog();
 
     const playPromise = radio.play();
     if (playPromise !== undefined) {
@@ -179,21 +208,22 @@ function togglePlayPause() {
 function stopAudio() {
   userWantsToPlay = false;
   clearReconnectTimer();
+  clearStallWatchdog();
   reconnectAttempts = 0;
-  radio.pause();
-  radio.removeAttribute("src"); // Libera socket de audio y ahorra datos de conexión
-  radio.load();
   setPlayerState("stopped");
+  releaseStream(); // Libera socket de audio y ahorra datos de conexión
+}
+
+function handlePlayPointerDown() {
+  if (currentState === "stopped" || currentState === "error" || currentState === "paused") {
+    prewarmStream();
+  }
 }
 
 // Event Listeners de los botones de reproducción
 if (playButton) {
   playButton.addEventListener("click", togglePlayPause);
-  playButton.addEventListener("pointerdown", () => {
-    if (currentState === "stopped" || currentState === "error" || currentState === "paused") {
-      prewarmStream();
-    }
-  });
+  playButton.addEventListener("pointerdown", handlePlayPointerDown);
 }
 
 if (stopButton) {
@@ -202,6 +232,7 @@ if (stopButton) {
 
 if (miniPlayButton) {
   miniPlayButton.addEventListener("click", togglePlayPause);
+  miniPlayButton.addEventListener("pointerdown", handlePlayPointerDown);
 }
 
 // --------------------------------------------------------------------------
@@ -210,6 +241,7 @@ if (miniPlayButton) {
 radio.addEventListener("playing", () => {
   setPlayerState("playing");
   clearReconnectTimer();
+  clearStallWatchdog();
   reconnectAttempts = 0;
   backoffDelay = 1500;
 });
@@ -217,31 +249,36 @@ radio.addEventListener("playing", () => {
 radio.addEventListener("waiting", () => {
   if (userWantsToPlay && currentState !== "playing") {
     setPlayerState("connecting");
+    armStallWatchdog();
   }
 });
 
 radio.addEventListener("stalled", () => {
-  if (userWantsToPlay && currentState === "playing") {
+  if (userWantsToPlay && (currentState === "playing" || currentState === "connecting")) {
     setPlayerState("connecting");
+    armStallWatchdog();
   }
 });
 
 radio.addEventListener("error", () => {
+  if (!radio.getAttribute("src")) return;
   if (userWantsToPlay) {
     scheduleReconnect();
   } else {
+    clearStallWatchdog();
     setPlayerState("error");
   }
 });
 
 radio.addEventListener("pause", () => {
-  if (!userWantsToPlay && currentState !== "stopped") {
+  if (!userWantsToPlay && currentState !== "stopped" && currentState !== "paused") {
     setPlayerState("paused");
   }
 });
 
 function scheduleReconnect() {
-  if (!userWantsToPlay) return;
+  if (!userWantsToPlay || reconnectTimer !== null) return;
+  clearStallWatchdog();
 
   if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
     console.warn("Límite máximo de reconexiones alcanzado.");
@@ -253,22 +290,25 @@ function scheduleReconnect() {
 
   reconnectAttempts++;
   setPlayerState("reconnecting");
-  clearReconnectTimer();
+
+  const delay = backoffDelay;
+  // Espera progresiva exponencial hasta 60s
+  backoffDelay = Math.min(backoffDelay * 2, 60000);
 
   reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
     if (userWantsToPlay) {
       setPlayerState("connecting");
+      radio.preload = "auto";
       radio.src = STREAM_URL;
       radio.load();
+      armStallWatchdog();
       radio.play().catch((err) => {
         console.warn(`Reintento ${reconnectAttempts} fallido:`, err);
         scheduleReconnect();
       });
     }
-  }, backoffDelay);
-
-  // Espera progresiva exponencial hasta 60s
-  backoffDelay = Math.min(backoffDelay * 2, 60000);
+  }, delay);
 }
 
 function clearReconnectTimer() {
