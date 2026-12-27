@@ -327,6 +327,23 @@ async function fetchRemoteFallbackNoticias() {
   return allFallbackArticles;
 }
 
+// Verifica si el conjunto de noticias es demasiado antiguo (> 48 horas)
+const MAX_NEWS_AGE_MS = 48 * 60 * 60 * 1000;
+
+function isNewsFeedStale(articles) {
+  if (!Array.isArray(articles) || articles.length === 0) return true;
+  let newestTimestamp = 0;
+  for (const article of articles) {
+    if (!article || !article.publishedAt) continue;
+    const ts = new Date(article.publishedAt).getTime();
+    if (!isNaN(ts) && ts > newestTimestamp) {
+      newestTimestamp = ts;
+    }
+  }
+  if (newestTimestamp === 0) return false;
+  return (Date.now() - newestTimestamp) > MAX_NEWS_AGE_MS;
+}
+
 // Carga principal de noticias
 async function fetchNoticias() {
   if (!noticiasContainer) return;
@@ -343,22 +360,29 @@ async function fetchNoticias() {
 
     const GITHUB_RAW_URL = "https://raw.githubusercontent.com/LauuGrego/Pandemonium/news-data/news.json?t=" + Date.now();
     const LOCAL_URL = "news.json?t=" + Date.now();
+    let rawArticles = [];
 
     try {
       // Priorizar la fuente directa de GitHub donde la Action actualiza 2 veces al día
-      let response = await fetch(GITHUB_RAW_URL, { cache: "no-cache" });
+      let response = await fetch(GITHUB_RAW_URL);
       if (!response.ok) {
         // Fallback a archivo local si GitHub Raw no responde
         response = await fetch(LOCAL_URL, { cache: "no-cache" });
       }
       if (response.ok) {
-        rawArticles = await response.json();
+        const parsed = await response.json();
+        if (Array.isArray(parsed)) {
+          rawArticles = parsed;
+        }
       }
     } catch (e) {
       try {
         const localResp = await fetch(LOCAL_URL, { cache: "no-cache" });
         if (localResp.ok) {
-          rawArticles = await localResp.json();
+          const parsed = await localResp.json();
+          if (Array.isArray(parsed)) {
+            rawArticles = parsed;
+          }
         }
       } catch (errLocal) {
         console.warn("Fallo lectura de news.json remoto y local, recurriendo a fallback RSS:", errLocal);
@@ -368,17 +392,22 @@ async function fetchNoticias() {
     const { filterRelevantNews, removeDuplicates } = getFilterFunctions();
 
     const infobaeOnly = rawArticles.filter(
-      (a) => a.url && a.url.includes("infobae.com")
+      (a) => a && a.url && a.url.includes("infobae.com")
     );
 
     let uniqueArticles = removeDuplicates(infobaeOnly.length > 0 ? infobaeOnly : rawArticles);
     let filteredArticles = filterRelevantNews(uniqueArticles);
 
-    if (filteredArticles.length === 0) {
+    // Si no hay noticias o están desactualizadas (> 48h), intentar fallback RSS en vivo
+    if (filteredArticles.length === 0 || isNewsFeedStale(filteredArticles)) {
       try {
         const fallbackArticles = await fetchRemoteFallbackNoticias();
-        uniqueArticles = removeDuplicates(fallbackArticles);
-        filteredArticles = filterRelevantNews(uniqueArticles);
+        const uniqueFallback = removeDuplicates(fallbackArticles);
+        const filteredFallback = filterRelevantNews(uniqueFallback);
+        if (filteredFallback.length > 0) {
+          uniqueArticles = uniqueFallback;
+          filteredArticles = filteredFallback;
+        }
       } catch (fallbackErr) {
         console.warn("Fallback remoto no disponible:", fallbackErr);
       }
