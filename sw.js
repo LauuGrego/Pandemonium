@@ -4,14 +4,14 @@
  * del flujo de streaming de audio y del archivo dinámico news.json.
  */
 
-const CACHE_NAME = "pandemonium-v5";
+const CACHE_NAME = "pandemonium-v6";
 const ASSETS_TO_CACHE = [
   "./",
   "./index.html",
   "./styles.css?v=6",
   "./js/filter.js",
   "./js/daily-notice.js?v=2",
-  "./js/player_buttons.js?v=2",
+  "./js/player_buttons.js?v=3",
   "./images/logo-pandemonium.png",
   "./images/vinyl-record.jpg",
   "./images/placeholder.jpg",
